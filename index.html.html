@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TOC Tool</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:16px}
+h1{font-size:18px;margin:0 0 4px}
+.hint{font-size:13px;color:#555;margin:0 0 12px}
+.row{display:flex;gap:12px;flex-wrap:wrap}
+.col{flex:1;min-width:320px}
+label{display:block;font-size:13px;font-weight:600;margin-bottom:4px}
+textarea{width:100%;height:65vh;box-sizing:border-box;font:12px/1.5 monospace;padding:8px}
+button{padding:6px 14px;margin:10px 8px 0 0}
+#status{font-size:13px;color:#555}
+</style>
+</head>
+<body>
+<h1>Add TOC</h1>
+<p class="hint">Inserts a Table of Contents above the first &lt;h2&gt;. Existing IDs are kept; new ones are slugified (-2, -3 for duplicates). Old TOC blocks are replaced.</p>
+<div class="row">
+  <div class="col">
+    <label for="input">Input HTML</label>
+    <textarea id="input" spellcheck="false" placeholder="Paste article HTML here"></textarea>
+  </div>
+  <div class="col">
+    <label for="output">Output HTML</label>
+    <textarea id="output" readonly spellcheck="false"></textarea>
+  </div>
+</div>
+<button id="convertBtn">Add TOC</button>
+<button id="copyHtmlBtn">Copy HTML</button>
+<button id="copyTocBtn">Copy TOC only</button>
+<span id="status"></span>
+
+<script>
+(function(){
+'use strict';
+var $=function(id){return document.getElementById(id);};
+
+/* helpers — bs4 parity */
+var PY_WS='\\t\\n\\v\\f\\r \\x1c\\x1d\\x1e\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000';
+var pyStripRe=new RegExp('^['+PY_WS+']+|['+PY_WS+']+$','g');
+function pythonStrip(s){return s.replace(pyStripRe,'');}
+function slugify(t){return t.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'');}
+function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+function escText(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\u00a0/g,'&nbsp;');}
+function headingText(h2){
+  var w=h2.ownerDocument.createTreeWalker(h2,NodeFilter.SHOW_TEXT,null),parts=[],n;
+  while((n=w.nextNode()))parts.push(pythonStrip(n.nodeValue));
+  return parts.join('');
+}
+
+/* exact tabbed CMS table layout */
+function prettyTocTable(outline){
+  var L=[];
+  L.push('<table border="1" cellpadding="1" cellspacing="1" style="background-color: rgba(238, 238, 238, 0.533); border-color: rgb(204, 204, 204);">');
+  L.push('\t<tbody>');
+  L.push('\t\t<tr>');
+  L.push('\t\t\t<td>');
+  L.push('\t\t\t<p style="text-align: left;"><strong>Table of Contents</strong></p>');
+  L.push('');
+  L.push('\t\t\t<ol style="text-align: left; margin-left: 1rem;">');
+  outline.forEach(function(it){
+    L.push('\t\t\t\t<li><a href="#'+esc(it.id)+'">'+escText(it.text)+'</a></li>');
+  });
+  L.push('\t\t\t</ol>');
+  L.push('\t\t\t</td>');
+  L.push('\t\t</tr>');
+  L.push('\t</tbody>');
+  L.push('</table>');
+  return L.join('\n');
+}
+
+/* stale TOC detection (CMS table + legacy div.toc + title-p/list pairs) */
+function findExistingTocs(doc){
+  var found=[];
+  function isTitleP(p){return pythonStrip(p.textContent).toLowerCase()==='table of contents';}
+  function hasAnchorList(root){return !!root.querySelector('ol a[href^="#"], ul a[href^="#"]');}
+  var tables=doc.querySelectorAll('table');
+  for(var i=0;i<tables.length;i++){
+    var tps=tables[i].querySelectorAll('p');
+    for(var j=0;j<tps.length;j++){
+      if(!isTitleP(tps[j]))continue;
+      var cell=tps[j].closest('td,th')||tables[i];
+      if(hasAnchorList(cell)){found.push(tables[i]);break;}
+    }
+  }
+  var all=doc.body?doc.body.querySelectorAll('*'):[];
+  for(var k=0;k<all.length;k++){
+    if(all[k].classList.contains('toc')&&hasAnchorList(all[k]))found.push(all[k]);
+  }
+  var ps=doc.querySelectorAll('p');
+  for(var m=0;m<ps.length;m++){
+    var p=ps[m];
+    if(!isTitleP(p))continue;
+    var list=p.nextElementSibling;
+    if(list&&/^(OL|UL)$/.test(list.tagName)&&list.querySelector('a[href^="#"]')){
+      var parent=p.parentElement;
+      if(parent&&parent!==doc.body&&parent.contains(list)&&parent.children.length<=3){
+        found.push(parent.closest('table')||parent);
+      }else{found.push(p);found.push(list);}
+    }
+  }
+  var uniq=found.filter(function(el,i){return found.indexOf(el)===i;});
+  return uniq.filter(function(el){return !uniq.some(function(o){return o!==el&&o.contains(el);});});
+}
+
+/* core conversion */
+function convert(src){
+  var isDoc=/<!doctype|<html[\s>]|<body[\s>]/i.test(src);
+  var doc=new DOMParser().parseFromString(src,'text/html');
+  findExistingTocs(doc).forEach(function(el){el.remove();});
+  var h2s=Array.prototype.slice.call(doc.querySelectorAll('h2'));
+  if(!h2s.length)return{output:src,toc:null,links:0,added:0,kept:0};
+
+  var counts={},outline=[],added=0,kept=0;
+  h2s.forEach(function(h){
+    var text=headingText(h);
+    var existingId=h.getAttribute('id'),final;
+    if(existingId){final=existingId;kept++;}
+    else{
+      var base=slugify(text);
+      counts[base]=(counts[base]||0)+1;
+      final=counts[base]===1?base:base+'-'+counts[base];
+      h.setAttribute('id',final);
+      added++;
+    }
+    outline.push({text:text,id:final});
+  });
+
+  var toc=doc.createElement('table');
+  toc.setAttribute('border','1');
+  toc.setAttribute('cellpadding','1');
+  toc.setAttribute('cellspacing','1');
+  toc.setAttribute('style','background-color: rgba(238, 238, 238, 0.533); border-color: rgb(204, 204, 204);');
+  var tbody=doc.createElement('tbody'),tr=doc.createElement('tr'),td=doc.createElement('td');
+  var tp=doc.createElement('p');
+  tp.setAttribute('style','text-align: left;');
+  var strong=doc.createElement('strong');
+  strong.textContent='Table of Contents';
+  tp.appendChild(strong);
+  var list=doc.createElement('ol');
+  list.setAttribute('style','text-align: left; margin-left: 1rem;');
+  outline.forEach(function(it){
+    var li=doc.createElement('li'),a=doc.createElement('a');
+    a.setAttribute('href','#'+it.id);
+    a.textContent=it.text;
+    li.appendChild(a);list.appendChild(li);
+  });
+  td.appendChild(tp);td.appendChild(list);
+  tr.appendChild(td);tbody.appendChild(tr);toc.appendChild(tbody);
+  h2s[0].before(toc);
+
+  var tocPretty=prettyTocTable(outline);
+  var output;
+  if(isDoc){
+    var dt=doc.doctype?'<!DOCTYPE '+doc.doctype.name+'>':'<!DOCTYPE html>';
+    output=dt+'\n'+doc.documentElement.outerHTML;
+  }else{
+    var headHTML=doc.head.innerHTML.trim();
+    output=headHTML?headHTML+'\n'+doc.body.innerHTML:doc.body.innerHTML;
+  }
+  var compact=toc.outerHTML,pos=output.indexOf(compact);
+  if(pos>=0)output=output.slice(0,pos)+tocPretty+output.slice(pos+compact.length);
+  return{output:output,toc:tocPretty,links:outline.length,added:added,kept:kept};
+}
+
+/* UI */
+var result=null;
+function run(){
+  var src=$('input').value;
+  if(!src.trim()){result=null;$('output').value='';$('status').textContent='Paste some article HTML first.';return;}
+  try{result=convert(src);}
+  catch(e){result=null;$('status').textContent='Error: '+e.message;return;}
+  $('output').value=result.output;
+  $('status').textContent=result.toc
+    ?'Done — '+result.links+' links, '+result.added+' IDs added, '+result.kept+' kept.'
+    :'No <h2> found — input returned unchanged.';
+}
+function copy(text){
+  if(!text){$('status').textContent='Nothing to copy — run a conversion first.';return;}
+  function fallback(){
+    var ta=document.createElement('textarea');
+    ta.value=text;ta.style.cssText='position:fixed;opacity:0';
+    document.body.appendChild(ta);ta.select();
+    var ok=false;
+    try{ok=document.execCommand('copy');}catch(e){}
+    document.body.removeChild(ta);
+    $('status').textContent=ok?'Copied.':'Copy blocked — select the text and press Ctrl+C.';
+  }
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(function(){$('status').textContent='Copied.';},fallback);
+  }else fallback();
+}
+$('convertBtn').addEventListener('click',run);
+$('copyHtmlBtn').addEventListener('click',function(){copy(result&&result.output);});
+$('copyTocBtn').addEventListener('click',function(){copy(result&&result.toc);});
+document.addEventListener('keydown',function(e){
+  if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();run();}
+});
+})();
+</script>
+</body>
+</html>
