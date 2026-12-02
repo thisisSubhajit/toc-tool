@@ -3,26 +3,30 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>TOC Fixer Tool</title>
+<title>TOC Fixer</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;height:100vh;display:flex;flex-direction:column;gap:12px;padding:16px;background:#f4f6f9;font-family:system-ui,sans-serif;color:#1f2937}
 h1{font-size:20px;margin:0}
-.hint{font-size:13px;color:#64748b;margin:2px 0 0}
 .work{flex:1;display:flex;gap:14px;min-height:0}
 .stack{flex:1;min-width:0;display:flex;flex-direction:column;gap:14px}
 .pane{flex:1;min-height:0;display:flex;flex-direction:column;background:#fff;border:1px solid #e2e8f0;border-radius:10px;box-shadow:0 1px 3px rgba(0,0,0,.05);overflow:hidden}
-.pane-head{display:flex;align-items:center;gap:10px;padding:9px 14px;font-size:13px;font-weight:600;border-bottom:1px solid #e2e8f0;background:#fafbfc}
+.pane-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 14px;font-size:13px;font-weight:600;border-bottom:1px solid #e2e8f0;background:#fafbfc}
+.head-actions{margin-left:auto;display:flex;gap:6px}
 textarea{flex:1;min-height:0;border:none;outline:none;resize:none;padding:12px 14px;font:12px/1.6 ui-monospace,Consolas,monospace;background:#fff;color:#1f2937;scrollbar-width:thin;scrollbar-color:#cbd5e1 #fff}
 textarea::-webkit-scrollbar{width:10px}
 textarea::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:8px;border:2px solid #fff}
 textarea::-webkit-scrollbar-thumb:hover{background:#94a3b8}
-.pane-foot{display:flex;align-items:center;gap:12px;padding:9px 14px;border-top:1px solid #e2e8f0;background:#fafbfc}
+.pane-foot{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:9px 14px;border-top:1px solid #e2e8f0;background:#fafbfc}
 button{background:#2563eb;color:#fff;border:none;border-radius:8px;padding:7px 16px;font-size:13px;font-weight:600;cursor:pointer}
-button:hover{background:#1d4ed8}
-button:active{transform:translateY(1px)}
+button:hover:not(:disabled){background:#1d4ed8}
+button:active:not(:disabled){transform:translateY(1px)}
+button:disabled{opacity:.45;cursor:not-allowed}
+.mini{padding:3px 10px;font-size:11px;background:#eef2f7;color:#334155;border:1px solid #cbd5e1;border-radius:6px}
+.mini:hover:not(:disabled){background:#e2e8f0}
 #status{flex:1;font-size:12px;line-height:1.35;color:#64748b;text-align:right}
 #status.ok{color:#16a34a}
+#status.err{color:#dc2626}
 .preview-pane{flex:1.3}
 iframe{flex:1;min-height:0;border:none;background:#fff;width:100%}
 @media (max-width:900px){
@@ -35,21 +39,22 @@ iframe{flex:1;min-height:0;border:none;background:#fff;width:100%}
 </style>
 </head>
 <body>
-<div>
-  <h1>TOC Fixer Tool</h1>
-  <p class="hint">Paste article HTML — it is converted and copied to your clipboard automatically. TOC is inserted above the first &lt;h2&gt;; existing IDs are kept, duplicates get -2 / -3, old TOC blocks are replaced.</p>
-</div>
+<h1>TOC Fixer</h1>
 <div class="work">
   <div class="stack">
     <div class="pane">
-      <div class="pane-head">Input HTML</div>
+      <div class="pane-head">Input HTML
+        <span class="head-actions">
+          <button class="mini" id="clearBtn" type="button" disabled>Clear</button>
+        </span>
+      </div>
       <textarea id="input" spellcheck="false" placeholder="Paste article HTML here"></textarea>
     </div>
     <div class="pane">
       <div class="pane-head">Output HTML</div>
       <textarea id="output" readonly spellcheck="false"></textarea>
       <div class="pane-foot">
-        <button id="copyHtmlBtn">Copy HTML</button>
+        <button id="copyHtmlBtn" type="button" disabled>Copy HTML</button>
         <span id="status">Paste article HTML to begin.</span>
       </div>
     </div>
@@ -64,8 +69,9 @@ iframe{flex:1;min-height:0;border:none;background:#fff;width:100%}
 (function(){
 'use strict';
 var $=function(id){return document.getElementById(id);};
+var PROTECTED_ID='faq_id';   /* <div id="faq_id"> is never renamed or removed */
 
-/* helpers — bs4 parity */
+/* ---------- helpers — bs4 parity ---------- */
 var PY_WS='\\t\\n\\v\\f\\r \\x1c\\x1d\\x1e\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000';
 var pyStripRe=new RegExp('^['+PY_WS+']+|['+PY_WS+']+$','g');
 function pythonStrip(s){return s.replace(pyStripRe,'');}
@@ -76,6 +82,9 @@ function headingText(h2){
   var w=h2.ownerDocument.createTreeWalker(h2,NodeFilter.SHOW_TEXT,null),parts=[],n;
   while((n=w.nextNode()))parts.push(pythonStrip(n.nodeValue));
   return parts.join('');
+}
+function isProtectedDiv(el){
+  return el.tagName==='DIV'&&el.getAttribute('id')===PROTECTED_ID;
 }
 
 /* exact tabbed CMS table layout */
@@ -133,28 +142,79 @@ function findExistingTocs(doc){
   return uniq.filter(function(el){return !uniq.some(function(o){return o!==el&&o.contains(el);});});
 }
 
-/* core conversion */
+/* ---------- core conversion ---------- */
 function convert(src){
   var isDoc=/<!doctype|<html[\s>]|<body[\s>]/i.test(src);
   var doc=new DOMParser().parseFromString(src,'text/html');
-  findExistingTocs(doc).forEach(function(el){el.remove();});
-  var h2s=Array.prototype.slice.call(doc.querySelectorAll('h2'));
-  if(!h2s.length)return{output:src,toc:null,links:0,added:0,kept:0,body:doc.body.innerHTML,head:doc.head.innerHTML};
 
-  var counts={},outline=[],added=0,kept=0;
+  /* remove stale TOCs — but never anything that is or contains div#faq_id */
+  findExistingTocs(doc).forEach(function(el){
+    if(isProtectedDiv(el)||(el.querySelector&&el.querySelector('div#faq_id')))return;
+    el.remove();
+  });
+
+  var h2s=Array.prototype.slice.call(doc.querySelectorAll('h2'));
+  if(!h2s.length)return{output:src,toc:null,links:0,added:0,kept:0,renamed:0,body:doc.body.innerHTML,head:doc.head.innerHTML};
+
+  /* ---- robust ID allocation ----
+     h2 headings have priority on their existing IDs. Any other element
+     sharing a claimed ID is renamed -2 / -3, so every ID in the output
+     is globally unique and TOC anchors always resolve to the right h2.
+     EXCEPTION: div#faq_id keeps its ID unconditionally; the id is
+     reserved for it, and any h2/other element claiming "faq_id" is
+     renamed instead. */
+
+  var originalIds=Object.create(null);
+  var idEls=doc.querySelectorAll('[id]');
+  for(var i=0;i<idEls.length;i++){
+    var oid=idEls[i].getAttribute('id');
+    if(oid)originalIds[oid]=true;
+    else if(!isProtectedDiv(idEls[i]))idEls[i].removeAttribute('id');
+  }
+
+  var used=Object.create(null);
+  if(doc.querySelector('div#faq_id'))used[PROTECTED_ID]=true;   // reserve faq_id for the FAQ div
+
+  function freeId(base){
+    base=base||'section';
+    var cand=base,n=1;
+    while(used[cand]||originalIds[cand]){n++;cand=base+'-'+n;}
+    return cand;
+  }
+
+  var outline=[],added=0,kept=0,renamed=0;
+
+  // Pass A — h2s claim ids first, in document order (faq_id stays reserved).
   h2s.forEach(function(h){
     var text=headingText(h);
     var existingId=h.getAttribute('id'),final;
-    if(existingId){final=existingId;kept++;}
-    else{
-      var base=slugify(text);
-      counts[base]=(counts[base]||0)+1;
-      final=counts[base]===1?base:base+'-'+counts[base];
+    if(existingId&&!used[existingId]){
+      final=existingId;kept++;
+    }else{
+      final=freeId(existingId||slugify(text));      // new id, duplicate h2 id, or h2 taking faq_id
       h.setAttribute('id',final);
-      added++;
+      if(existingId)renamed++;else added++;
     }
+    used[final]=true;
     outline.push({text:text,id:final});
   });
+
+  // Pass B — every other element keeps its id only if still free;
+  // collisions get a unique suffix. div#faq_id is skipped entirely.
+  var all=doc.querySelectorAll('[id]');
+  for(var j=0;j<all.length;j++){
+    var el=all[j];
+    if(h2s.indexOf(el)!==-1)continue;
+    var cur=el.getAttribute('id');
+    if(isProtectedDiv(el))continue;                 // <div id="faq_id"> — do not change
+    if(!cur){el.removeAttribute('id');continue;}
+    if(used[cur]){
+      var nid=freeId(cur);
+      el.setAttribute('id',nid);
+      used[nid]=true;
+      renamed++;
+    }else used[cur]=true;
+  }
 
   var toc=doc.createElement('table');
   toc.setAttribute('border','1');
@@ -190,56 +250,107 @@ function convert(src){
   }
   var compact=toc.outerHTML,pos=output.indexOf(compact);
   if(pos>=0)output=output.slice(0,pos)+tocPretty+output.slice(pos+compact.length);
-  return{output:output,toc:tocPretty,links:outline.length,added:added,kept:kept,body:doc.body.innerHTML,head:doc.head.innerHTML};
+  return{output:output,toc:tocPretty,links:outline.length,added:added,kept:kept,renamed:renamed,body:doc.body.innerHTML,head:doc.head.innerHTML};
 }
 
-/* preview */
-var PREVIEW_CSS='html{scroll-behavior:smooth;scrollbar-width:thin;scrollbar-color:#cbd5e1 #fff}'
+/* ---------- preview ---------- */
+var PREVIEW_CSS='html{scroll-behavior:smooth;scrollbar-width:thin;scrollbar-color:#c3d0e8 #f1f5f9}'
 +'body{font:16px/1.6 Georgia,serif;max-width:860px;margin:0 auto;padding:20px;color:#222}'
 +'img{max-width:100%}'
++'a{color:#2456c4}'
 +'table{border-collapse:collapse;margin:12px 0}'
 +'td,th{border:1px solid #aaa;padding:6px 10px}'
 +'h1,h2,h3,h4,h5,h6{scroll-margin-top:14px}'
 +'.toc-flash{animation:tocFlash 1.2s ease}'
 +'@keyframes tocFlash{0%{background:#fde68a}100%{background:transparent}}'
++'#faq_id p.accordio{cursor:pointer;font-weight:600;background:#f1f5f9;border:1px solid #dbe3ef;border-radius:6px;padding:8px 10px;margin:10px 0 0}'
++'#faq_id p.accordio::after{content:"▾";float:right;color:#64748b}'
++'#faq_id p.accordio.closed::after{content:"▸"}'
++'#faq_id div.liv{border:1px solid #e5ebf5;border-top:none;border-radius:0 0 6px 6px;padding:8px 10px}'
++'#faq_id div.liv.closed{display:none}'
 +'::-webkit-scrollbar{width:10px;height:10px}'
-+'::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:8px;border:2px solid #fff}'
++'::-webkit-scrollbar-track{background:#f1f5f9}'
++'::-webkit-scrollbar-thumb{background:#c3d0e8;border-radius:8px;border:2px solid #f1f5f9}'
 +'::-webkit-scrollbar-thumb:hover{background:#94a3b8}';
 function buildPreview(r){
   return '<!DOCTYPE html><html><head><meta charset="utf-8">'+(r.head||'')+'<style>'+PREVIEW_CSS+'</style></head><body>'+r.body+'</body></html>';
 }
 
-/* TOC anchor links — handled from the parent so the sandbox stays script-free */
+/* WHY the preview TOC misbehaved while the CMS output worked:
+   the preview is a sandboxed, script-free srcdoc iframe. In that context
+   the browser's native "#id" fragment navigation is unreliable (it can be
+   treated as a navigation and reload/blank the frame), and the previous
+   per-link scrollIntoView could scroll the OUTER page instead of the frame.
+   FIX — preview layer only, no conversion rule or function changed:
+   one delegated capture listener intercepts every hash click, always
+   preventDefault (so the frame never navigates), and scrolls the iframe's
+   OWN window to the target with a small top offset, like the CMS does. */
 function wirePreview(){
   try{
     var d=$('preview').contentDocument;
-    if(!d)return;
-    Array.prototype.forEach.call(d.querySelectorAll('a[href^="#"]'),function(a){
-      a.addEventListener('click',function(e){
-        var href=a.getAttribute('href')||'';
-        if(href.length<2)return;
-        var id=href.slice(1);
-        try{id=decodeURIComponent(id);}catch(err){}
-        var t=d.getElementById(id);
-        if(!t)return;
+    if(!d||d.__tocFixerWired)return;
+    d.__tocFixerWired=true;
+    d.addEventListener('click',function(e){
+      var el=e.target&&e.target.closest?e.target:null;
+      if(!el)return;
+      var a=el.closest('a[href^="#"]');
+      if(a){
         e.preventDefault();
-        t.scrollIntoView({behavior:'smooth',block:'start'});
-        t.classList.remove('toc-flash');
-        void t.offsetWidth;
-        t.classList.add('toc-flash');
-        setTimeout(function(){t.classList.remove('toc-flash');},1200);
-      });
-    });
+        e.stopPropagation();
+        var win=d.defaultView;
+        if(!win)return;
+        var href=a.getAttribute('href')||'';
+        var raw=href.slice(1),id=raw;
+        try{id=decodeURIComponent(raw);}catch(err){}
+        var t=raw?(d.getElementById(id)||d.getElementById(raw)):null;
+        if(raw&&!t)return;                 // unknown target: stay put, never navigate
+        var y=0;
+        if(t){
+          var base=win.pageYOffset||d.documentElement.scrollTop||0;
+          y=Math.max(0,t.getBoundingClientRect().top+base-14);
+          t.classList.remove('toc-flash');
+          void t.offsetWidth;
+          t.classList.add('toc-flash');
+          setTimeout(function(){t.classList.remove('toc-flash');},1200);
+        }
+        try{win.scrollTo({top:y,behavior:'smooth'});}
+        catch(err){win.scrollTo(0,y);}
+        return;
+      }
+      var q=el.closest('#faq_id p.accordio');
+      if(q){
+        var ans=q.nextElementSibling;
+        if(ans&&ans.classList.contains('liv')){
+          var closed=ans.classList.toggle('closed');
+          q.classList.toggle('closed',closed);
+        }
+      }
+    },true);
   }catch(e){}
 }
 $('preview').addEventListener('load',wirePreview);
 
-/* UI — automatic convert + copy */
+/* ---------- UI ---------- */
 var result=null,lastCopied='',timer=null;
-function setStatus(m,ok){var s=$('status');s.textContent=m;s.className=ok?'ok':'';}
-function copyText(text,okMsg,failMsg){
-  if(!text){setStatus('Nothing to copy yet.');return;}
-  function ok(){lastCopied=text;setStatus(okMsg,true);}
+
+function setStatus(m,tone){var s=$('status');s.textContent=m;s.className=tone||'';}
+function setButtons(){
+  $('copyHtmlBtn').disabled=!(result&&result.output);
+  $('clearBtn').disabled=!$('input').value;
+}
+function flashBtn(btn){
+  if(!btn)return;
+  if(!btn.dataset.label)btn.dataset.label=btn.textContent;
+  btn.textContent='Copied ✓';
+  clearTimeout(btn._t);
+  btn._t=setTimeout(function(){btn.textContent=btn.dataset.label;},1200);
+}
+function copyText(text,okMsg,failMsg,btn){
+  if(!text){setStatus('Nothing to copy yet.','');return;}
+  function ok(){
+    if(result&&text===result.output)lastCopied=text;
+    setStatus(okMsg,'ok');flashBtn(btn);
+  }
   function fallback(){
     var ta=document.createElement('textarea');
     ta.value=text;ta.style.cssText='position:fixed;opacity:0';
@@ -247,37 +358,47 @@ function copyText(text,okMsg,failMsg){
     var done=false;
     try{done=document.execCommand('copy');}catch(e){}
     document.body.removeChild(ta);
-    if(done)ok();else setStatus(failMsg);
+    if(done)ok();else setStatus(failMsg,'err');
   }
   if(navigator.clipboard&&navigator.clipboard.writeText){
     navigator.clipboard.writeText(text).then(ok,fallback);
   }else fallback();
 }
+
 function run(){
   var src=$('input').value;
   if(!src.trim()){
     result=null;lastCopied='';
     $('output').value='';$('preview').srcdoc='';
-    setStatus('Paste article HTML to begin.');
+    setButtons();
+    setStatus('Paste article HTML to begin.','');
     return;
   }
   try{result=convert(src);}
-  catch(e){result=null;setStatus('Error: '+e.message);return;}
+  catch(e){
+    result=null;setButtons();
+    setStatus('Error: '+e.message,'err');return;
+  }
   $('output').value=result.output;
   $('preview').srcdoc=buildPreview(result);
+  setButtons();
   var msg=result.toc
-    ?'Done — '+result.links+' links, '+result.added+' IDs added, '+result.kept+' kept.'
+    ?'Done — '+result.links+' links, '+result.added+' added, '+result.kept+' kept'+(result.renamed?', '+result.renamed+' renamed':'')+'.'
     :'No <h2> found — input returned unchanged.';
   if(result.output!==lastCopied){
-    copyText(result.output,msg+' Copied to clipboard.',msg+' Auto-copy blocked — click Copy HTML.');
-  }else setStatus(msg);
+    copyText(result.output,msg+' Copied to clipboard.',msg+' Auto-copy blocked — click Copy HTML.',null);
+  }else setStatus(msg,result.toc?'ok':'');
 }
+
 $('input').addEventListener('input',function(){
   clearTimeout(timer);
   timer=setTimeout(run,250);
 });
 $('copyHtmlBtn').addEventListener('click',function(){
-  copyText(result&&result.output,'Copied to clipboard.','Copy blocked — select the output and press Ctrl+C.');
+  copyText(result&&result.output,'Copied full HTML to clipboard.','Copy blocked — select the output and press Ctrl+C.',this);
+});
+$('clearBtn').addEventListener('click',function(){
+  $('input').value='';run();$('input').focus();
 });
 })();
 </script>
